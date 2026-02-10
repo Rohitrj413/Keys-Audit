@@ -1,6 +1,7 @@
 import google.auth
 from google.cloud import iam_admin_v1
 from google.cloud import api_keys_v2
+from google.cloud import storage
 from googleapiclient import discovery
 from google.cloud.iam_admin_v1 import types
 from datetime import datetime, timezone
@@ -26,6 +27,7 @@ def get_full_report(project_id):
     
     sa_keys_list = []
     api_keys_list = []
+    hmac_keys_list = []
     oauth_clients_list = []
     expired_keys = []
     sa_without_keys = []
@@ -66,30 +68,39 @@ def get_full_report(project_id):
     except Exception as e:
         print(f"Note: API Keys API check failed: {e}")
 
-    # TABLE 1: Service Account Keys
-    print("\n[1] SERVICE ACCOUNT KEYS (USER-MANAGED)")
+    # --- 3. HMAC KEYS (Storage) ---
+    storage_client = storage.Client(credentials=credentials, project=project_id)
+    try:
+        hmac_keys = storage_client.list_hmac_keys(project_id=project_id)
+        for hmac_key in hmac_keys:
+            date_str, age_days = get_age_info(hmac_key.time_created, now_utc)
+            row = [hmac_key.service_account_email, hmac_key.access_id, date_str, f"{age_days} days"]
+            hmac_keys_list.append(row)
+            if age_days > THRESHOLD_DAYS:
+                expired_keys.append(["HMAC Key"] + row)
+    except Exception as e:
+        print(f"Note: HMAC Keys check failed: {e}")
+
+
+    # --- TABULAR OUTPUTS ---
+    print("\n[1] SERVICE ACCOUNT KEYS")
     if sa_keys_list:
-        sa_keys_list.sort(key=lambda x: int(x[3].split()[0]), reverse=True)
         print(tabulate(sa_keys_list, headers=["Email", "Key ID", "Created", "Age"], tablefmt="rounded_grid"))
 
-    # TABLE 2: API Keys
     print("\n[2] API KEYS")
     if api_keys_list:
-        api_keys_list.sort(key=lambda x: int(x[3].split()[0]), reverse=True)
         print(tabulate(api_keys_list, headers=["Display Name", "Key ID", "Created", "Age"], tablefmt="rounded_grid"))
 
-    # TABLE 4: SAs without keys
-    print("\n[4] SERVICE ACCOUNTS WITHOUT KEYS")
-    if sa_without_keys:
-        print(tabulate(sa_without_keys, headers=["Email", "Display Name"], tablefmt="rounded_grid"))
+    print("\n[3] HMAC KEYS")
+    if hmac_keys_list:
+        print(tabulate(hmac_keys_list, headers=["Owner", "Access ID", "Created", "Age"], tablefmt="rounded_grid"))
+    else: print("No active HMAC keys.")
 
-    # TABLE 5: Age Audit
-    print(f"\n** AUDIT: KEYS OLDER THAN {THRESHOLD_DAYS} DAYS **")
+    print(f"\n** AUDIT SUMMARY: (> {THRESHOLD_DAYS} DAYS) **")
     if expired_keys:
-        expired_keys.sort(key=lambda x: int(x[4].split()[0]), reverse=True)
-        print(tabulate(expired_keys, headers=["Type", "Name/Email", "ID", "Created", "Age"], tablefmt="rounded_grid"))
+        print(tabulate(expired_keys, headers=["Type", "Identifier", "ID", "Created", "Age"], tablefmt="rounded_grid"))
     else:
-        print(f"Clean Audit: No keys found older than {THRESHOLD_DAYS} days.")
+        print("Audit Clean: No old keys found.")
 
 if __name__ == "__main__":
     get_full_report(MY_PROJECT_ID)
